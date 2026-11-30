@@ -535,6 +535,8 @@ import DefaultTheme from 'vitepress/theme'
 import { useRoute } from 'vitepress'
 import PortalNav from './PortalNav.vue'
 import SidebarToggle from './SidebarToggle.vue'
+import FloatingNav from './FloatingNav.vue'
+import SidebarBack from './SidebarBack.vue'
 import { createModuleCatalog, moduleCatalogKey } from './moduleCatalog.mjs'
 import mermaid from 'mermaid'
 import './custom.css'
@@ -591,8 +593,10 @@ function installZoom() {
 export default {
   extends: DefaultTheme,
   Layout: () => h(DefaultTheme.Layout, null, {
+    'sidebar-nav-before': () => h(SidebarBack),
     'nav-bar-content-after': () => [h(SidebarToggle), h(PortalNav)],
-    'nav-screen-content-after': () => h(PortalNav, { mobile: true })
+    'nav-screen-content-after': () => h(PortalNav, { mobile: true }),
+    'layout-bottom': () => h(FloatingNav)
   }),
   enhanceApp({ app }) {
     app.provide(moduleCatalogKey, createModuleCatalog())
@@ -672,83 +676,175 @@ onMounted(() => {
   </button>
 </template>'''
 
-# 门户主题：注册 ModuleGrid（首页卡片）+ PortalNav（顶部动态下拉导航）
-PORTAL_THEME_INDEX = '''import { h, onMounted, watch, nextTick } from 'vue'
-import DefaultTheme from 'vitepress/theme'
-import { useRoute } from 'vitepress'
-import ModuleGrid from './ModuleGrid.vue'
-import PortalNav from './PortalNav.vue'
-import { createModuleCatalog, moduleCatalogKey } from './moduleCatalog.mjs'
-import mermaid from 'mermaid'
-import './custom.css'
+FLOATING_NAV = r'''<script setup>
+import { computed, ref, watch } from 'vue'
+import { useRoute, useData, withBase } from 'vitepress'
+import { useSidebar } from 'vitepress/theme'
 
-// 初始化 mermaid（客户端渲染 <pre class="mermaid"> 里的源码）
-mermaid.initialize({ startOnLoad: false, securityLevel: 'loose' })
+const route = useRoute()
+const { site, theme } = useData()
+const { sidebar, hasSidebar } = useSidebar()
+const open = ref(false)
 
-// 渲染 mermaid 图
-async function renderMermaid() {
-  const els = document.querySelectorAll('pre.mermaid')
-  for (const el of els) {
-    if (el.dataset.processed) continue
-    el.dataset.processed = '1'
-    try {
-      const id = `mermaid-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-      const { svg } = await mermaid.render(id, el.textContent)
-      const div = document.createElement('div')
-      div.className = 'mermaid-rendered'
-      div.innerHTML = svg
-      el.replaceWith(div)
-    } catch (e) {
-      el.dataset.processed = ''
+// 返回入口：门户 + 子模块首页
+const portalUrl = computed(() => {
+  const u = theme.value.portal && theme.value.portal.url
+  return (typeof u === 'string' && u) ? u : ''
+})
+const homeUrl = computed(() => withBase('/'))
+
+// 把侧边栏树展平成行，并记录每行的祖先分组（用于折叠）
+function flatten(items, out, depth, ancestors, seq) {
+  for (const item of items || []) {
+    const children = item.items && item.items.length ? item.items : null
+    if (children) {
+      const key = 'g' + (seq.count++)
+      out.push({ type: 'group', key, text: item.text || '', depth, ancestors: [...ancestors] })
+      flatten(children, out, depth + 1, [...ancestors, key], seq)
+    } else if (item.link) {
+      out.push({ type: 'link', key: 'l' + (seq.count++), text: item.text || '', href: item.link, depth, ancestors: [...ancestors] })
     }
   }
 }
 
-function installZoom() {
-  document.querySelectorAll('.vp-doc img').forEach((img) => {
-    if (img.dataset.zoomBound) return
-    img.dataset.zoomBound = '1'
-    img.classList.add('zoomable')
-    img.addEventListener('click', () => {
-      const mask = document.createElement('div')
-      mask.className = 'img-zoom-mask'
-      const big = document.createElement('img')
-      big.src = img.src
-      big.alt = img.alt || ''
-      mask.appendChild(big)
-      document.body.appendChild(mask)
-      requestAnimationFrame(() => mask.classList.add('open'))
-      const close = () => {
-        mask.classList.remove('open')
-        setTimeout(() => mask.remove(), 180)
-        document.removeEventListener('keydown', onKey)
-      }
-      const onKey = (e) => e.key === 'Escape' && close()
-      mask.addEventListener('click', close)
-      document.addEventListener('keydown', onKey)
-    })
-  })
+const rows = computed(() => {
+  const s = sidebar.value || []
+  // 去掉最外层唯一的「目录 / 文档」包裹分组，直接展示其子项
+  let top = s
+  if (s.length === 1 && s[0] && s[0].items && !s[0].link) top = s[0].items
+  const out = []
+  flatten(top, out, 0, [], { count: 0 })
+  return out
+})
+
+const visible = computed(() => hasSidebar.value && rows.value.length > 0)
+
+const basePath = computed(() => (site.value.base || '/').replace(/\/+$/, ''))
+function normalize(p) {
+  let s = decodeURI(p || '').replace(/[?#].*$/, '')
+  const b = basePath.value
+  if (b && b !== '/' && s.startsWith(b + '/')) s = s.slice(b.length)
+  s = s.replace(/(^|\/)index(\.\w+)?$/, '$1').replace(/\/+$/, '')
+  return s || '/'
+}
+function isActive(href) {
+  return !!href && normalize(route.path) === normalize(href)
 }
 
-export default {
-  extends: DefaultTheme,
-  Layout: () => h(DefaultTheme.Layout, null, {
-    'nav-bar-content-after': () => h(PortalNav),
-    'nav-screen-content-after': () => h(PortalNav, { mobile: true })
-  }),
-  enhanceApp({ app }) {
-    app.provide(moduleCatalogKey, createModuleCatalog())
-    app.component('ModuleGrid', ModuleGrid)
-  },
-  setup() {
-    const route = useRoute()
-    const run = () => nextTick(() => setTimeout(() => { installZoom(); renderMermaid() }, 60))
-    onMounted(run)
-    watch(() => route.path, run)
-
+// 默认折叠：只展开包含当前页的分组（与桌面侧边栏行为一致）
+const openState = ref({})
+function activeGroupKeys() {
+  const keys = new Set()
+  for (const r of rows.value) {
+    if (r.type === 'link' && isActive(r.href)) r.ancestors.forEach((k) => keys.add(k))
   }
+  return keys
 }
-'''
+function initOpen() {
+  const active = activeGroupKeys()
+  const map = {}
+  for (const r of rows.value) {
+    if (r.type === 'group') map[r.key] = active.has(r.key)
+  }
+  openState.value = map
+}
+watch(rows, initOpen, { immediate: true })
+
+function isOpen(key) { return openState.value[key] !== false }
+function toggleGroup(key) {
+  const next = { ...openState.value }
+  next[key] = next[key] === false
+  openState.value = next
+}
+
+const visibleRows = computed(() =>
+  rows.value.filter((r) => r.ancestors.every((k) => openState.value[k] !== false))
+)
+
+function close() { open.value = false }
+function toggle() { open.value = !open.value }
+
+watch(() => route.path, close)
+</script>
+
+<template>
+  <div v-if="visible" class="md2web-nav">
+    <button
+      type="button"
+      class="md2web-nav-fab"
+      :class="{ 'is-open': open }"
+      aria-label="目录"
+      title="目录"
+      @click="toggle"
+    >
+      <svg class="md2web-nav-fab-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+        <path d="M4 6h16M4 12h16M4 18h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+      </svg>
+      <span>目录</span>
+    </button>
+
+    <div class="md2web-nav-backdrop" :class="{ 'is-open': open }" @click="close"></div>
+
+    <nav class="md2web-nav-sheet" :class="{ 'is-open': open }" aria-label="目录导航">
+      <div class="md2web-nav-head">
+        <span class="md2web-nav-title">目录</span>
+        <button type="button" class="md2web-nav-close" aria-label="关闭目录" @click="close">
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+            <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="md2web-nav-back">
+        <a v-if="portalUrl" :href="portalUrl" class="md2web-nav-backlink">门户</a>
+        <a :href="homeUrl" class="md2web-nav-backlink">返回子模块首页</a>
+      </div>
+
+      <div class="md2web-nav-body">
+        <template v-for="row in visibleRows" :key="row.key">
+          <a
+            v-if="row.type === 'link'"
+            :href="withBase(row.href)"
+            class="md2web-nav-link"
+            :class="{ 'is-active': isActive(row.href) }"
+            :style="{ paddingLeft: (12 + row.depth * 14) + 'px' }"
+            @click="close"
+          >{{ row.text }}</a>
+          <button
+            v-else
+            type="button"
+            class="md2web-nav-group"
+            :class="['md2web-nav-group-d' + row.depth, { 'is-open': isOpen(row.key) }]"
+            :style="{ paddingLeft: (12 + row.depth * 14) + 'px' }"
+            @click="toggleGroup(row.key)"
+          >
+            <span class="md2web-nav-caret" aria-hidden="true">{{ isOpen(row.key) ? '▾' : '▸' }}</span>
+            <span class="md2web-nav-group-text">{{ row.text }}</span>
+          </button>
+        </template>
+      </div>
+    </nav>
+  </div>
+</template>'''
+
+SIDEBAR_BACK = r'''<script setup>
+import { computed } from 'vue'
+import { useData, withBase } from 'vitepress'
+
+const { theme } = useData()
+const portalUrl = computed(() => {
+  const u = theme.value.portal && theme.value.portal.url
+  return (typeof u === 'string' && u) ? u : ''
+})
+const homeUrl = computed(() => withBase('/'))
+</script>
+
+<template>
+  <div class="sidebar-back">
+    <a v-if="portalUrl" :href="portalUrl" class="sidebar-back-link">门户</a>
+    <a :href="homeUrl" class="sidebar-back-link">返回子模块首页</a>
+  </div>
+</template>'''
 
 # 门户首页动态子模块卡片组件（fetch modules.json.php）
 PORTAL_MODULE_GRID = '''<script setup>
@@ -861,7 +957,7 @@ const { modules, loading, error, load } = useModuleCatalog()
 const menu = ref(null)
 
 // 顶部直接展示的模块数上限，其余收进「全部模块」下拉
-const MAX_DIRECT = 4
+const MAX_DIRECT = 8
 
 const portalUrl = computed(() => {
   const u = theme.value.portal?.url
@@ -1067,8 +1163,9 @@ export function useModuleCatalog() {
 
 PORTAL_NAV_CSS = '''/* 顶部顺序：模块切换入口 → 主题按钮（子模块同样适用） */
 @media (min-width: 768px) {
-  .VPNavBar .content-body > .appearance { order: 1; }
   .VPNavBar .content-body > .portal-nav { order: 0; }
+  .VPNavBar .content-body > .search { order: 2; flex-grow: 0; margin-left: auto; }
+  .VPNavBar .content-body > .appearance { order: 3; }
   .VPNavBar .content-body > .appearance::before { display: none; }
 }
 '''
@@ -1100,7 +1197,12 @@ foreach (glob($base . '/*', GLOB_ONLYDIR) as $dir) {
         'color' => (isset($meta['color']) && is_string($meta['color']) && preg_match('/^#[0-9a-fA-F]{3,8}$/', $meta['color'])) ? $meta['color'] : null,
     ];
 }
-usort($modules, function ($a, $b) { return strcmp($a['name'], $b['name']); });
+$order = ['shuxue'=>1,'yuwen'=>2,'wuli'=>3,'huaxue'=>4,'shengwu'=>5,'lishi'=>6,'zhengzhi'=>7,'dili'=>8,'shijuan'=>9,'yicuoti'=>10,'chuantongwenhua'=>11];
+usort($modules, function ($a, $b) use ($order) {
+    $oa = isset($order[$a['name']]) ? $order[$a['name']] : 999;
+    $ob = isset($order[$b['name']]) ? $order[$b['name']] : 999;
+    return $oa === $ob ? strcmp($a['name'], $b['name']) : ($oa - $ob);
+});
 echo json_encode($modules, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 '''
 
@@ -1451,6 +1553,198 @@ body {
   }
   html.sidebar-collapsed .VPNavBarTitle.has-sidebar .title { border-bottom-color: transparent !important; }
 }
+
+/* ============ 移动端浮动目录导航 ============ */
+.md2web-nav-fab {
+  position: fixed;
+  right: 16px;
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  z-index: 50;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 11px 16px;
+  border: none;
+  border-radius: 999px;
+  background-image: var(--tech-gradient);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 8px 24px rgba(99, 102, 241, 0.45);
+  transition: opacity 0.2s, transform 0.15s;
+}
+.md2web-nav-fab:active { transform: scale(0.95); }
+.md2web-nav-fab.is-open { opacity: 0; pointer-events: none; }
+.md2web-nav-fab-icon { display: inline-flex; flex-shrink: 0; }
+
+.md2web-nav-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(15, 15, 30, 0.5);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease;
+}
+.md2web-nav-backdrop.is-open { opacity: 1; pointer-events: auto; }
+
+.md2web-nav-sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  max-height: 82vh;
+  background: var(--vp-c-bg);
+  border-top: 1px solid var(--vp-c-divider);
+  border-radius: 18px 18px 0 0;
+  box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.28);
+  transform: translateY(100%);
+  transition: transform 0.26s cubic-bezier(0.32, 0.72, 0, 1);
+}
+.md2web-nav-sheet.is-open { transform: translateY(0); }
+
+.md2web-nav-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid var(--vp-c-divider);
+  flex: none;
+}
+.md2web-nav-title {
+  font-size: 15px;
+  font-weight: 700;
+  background: var(--tech-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+.md2web-nav-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--vp-c-text-2);
+  cursor: pointer;
+}
+.md2web-nav-close:hover { color: var(--vp-c-brand-1); border-color: var(--vp-c-brand-1); }
+
+.md2web-nav-back {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--vp-c-divider);
+  flex: none;
+}
+.md2web-nav-backlink {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 999px;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--vp-c-brand-1);
+  text-decoration: none;
+  background: var(--vp-c-brand-soft);
+}
+.md2web-nav-backlink:hover { border-color: var(--vp-c-brand-1); }
+
+.md2web-nav-body {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 8px 0 calc(16px + env(safe-area-inset-bottom, 0px));
+  flex: 1 1 auto;
+}
+
+.md2web-nav-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: calc(100% - 16px);
+  margin: 2px 8px;
+  padding: 9px 12px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--vp-c-text-2);
+  text-align: left;
+  cursor: pointer;
+  word-break: break-all;
+}
+.md2web-nav-group.md2web-nav-group-d0 {
+  margin-top: 12px;
+  font-size: 14px;
+  color: var(--vp-c-brand-1);
+}
+.md2web-nav-group:hover { background: var(--vp-c-bg-soft); }
+.md2web-nav-caret {
+  flex: none;
+  width: 12px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--vp-c-text-3);
+}
+.md2web-nav-group-text { flex: 1 1 auto; }
+
+.md2web-nav-link {
+  display: block;
+  margin: 2px 8px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--vp-c-text-1);
+  text-decoration: none;
+  background-image: none;
+  word-break: break-all;
+  transition: background 0.15s, color 0.15s;
+}
+.md2web-nav-link:active { background: var(--vp-c-brand-soft); }
+.md2web-nav-link.is-active {
+  background: var(--vp-c-brand-soft);
+  color: var(--vp-c-brand-1);
+  font-weight: 600;
+}
+
+/* 桌面端侧边栏常驻，隐藏浮动导航 */
+@media (min-width: 960px) {
+  .md2web-nav { display: none; }
+}
+
+/* ============ 侧边栏顶部返回入口 ============ */
+.sidebar-back {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 0 10px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--vp-c-divider);
+}
+.sidebar-back-link {
+  display: block;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--vp-c-brand-1);
+  text-decoration: none;
+  background: var(--vp-c-brand-soft);
+}
+.sidebar-back-link:hover { filter: brightness(0.97); }
+
 '''
 
 PORTAL_CSS = '''
@@ -1593,8 +1887,9 @@ body {
 
 /* 顶部顺序：模块 → 全部模块 → 首页 → 主题切换（主题按钮排到导航之后） */
 @media (min-width: 768px) {
-  .VPNavBar .content-body > .appearance { order: 1; }
   .VPNavBar .content-body > .portal-nav { order: 0; }
+  .VPNavBar .content-body > .search { order: 2; flex-grow: 0; margin-left: auto; }
+  .VPNavBar .content-body > .appearance { order: 3; }
   .VPNavBar .content-body > .appearance::before { display: none; }
 }
 
@@ -2201,6 +2496,8 @@ def main():
     }))
     write(os.path.join(docs, '.vitepress', 'theme', 'index.mjs'), THEME_INDEX)
     write(os.path.join(docs, '.vitepress', 'theme', 'SidebarToggle.vue'), SIDEBAR_TOGGLE)
+    write(os.path.join(docs, '.vitepress', 'theme', 'SidebarBack.vue'), SIDEBAR_BACK)
+    write(os.path.join(docs, '.vitepress', 'theme', 'FloatingNav.vue'), FLOATING_NAV)
     write(os.path.join(docs, '.vitepress', 'theme', 'PortalNav.vue'), PORTAL_NAV)
     write(os.path.join(docs, '.vitepress', 'theme', 'moduleCatalog.mjs'), PORTAL_MODULE_CATALOG)
     write(os.path.join(docs, '.vitepress', 'theme', 'custom.css'), CUSTOM_CSS + PORTAL_NAV_CSS)
