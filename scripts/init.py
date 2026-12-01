@@ -847,6 +847,84 @@ const homeUrl = computed(() => withBase('/'))
 </template>'''
 
 # 门户首页动态子模块卡片组件（fetch modules.json.php）
+# 门户主题：注册 ModuleGrid（首页卡片）+ PortalNav（顶部动态下拉导航），无侧边栏
+PORTAL_THEME_INDEX = '''import { h, onMounted, watch, nextTick } from 'vue'
+import DefaultTheme from 'vitepress/theme'
+import { useRoute } from 'vitepress'
+import ModuleGrid from './ModuleGrid.vue'
+import PortalNav from './PortalNav.vue'
+import { createModuleCatalog, moduleCatalogKey } from './moduleCatalog.mjs'
+import mermaid from 'mermaid'
+import './custom.css'
+
+// 初始化 mermaid（客户端渲染 <pre class="mermaid"> 里的源码）
+mermaid.initialize({ startOnLoad: false, securityLevel: 'loose' })
+
+// 渲染 mermaid 图
+async function renderMermaid() {
+  const els = document.querySelectorAll('pre.mermaid')
+  for (const el of els) {
+    if (el.dataset.processed) continue
+    el.dataset.processed = '1'
+    try {
+      const id = `mermaid-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      const { svg } = await mermaid.render(id, el.textContent)
+      const div = document.createElement('div')
+      div.className = 'mermaid-rendered'
+      div.innerHTML = svg
+      el.replaceWith(div)
+    } catch (e) {
+      el.dataset.processed = ''
+    }
+  }
+}
+
+function installZoom() {
+  document.querySelectorAll('.vp-doc img').forEach((img) => {
+    if (img.dataset.zoomBound) return
+    img.dataset.zoomBound = '1'
+    img.classList.add('zoomable')
+    img.addEventListener('click', () => {
+      const mask = document.createElement('div')
+      mask.className = 'img-zoom-mask'
+      const big = document.createElement('img')
+      big.src = img.src
+      big.alt = img.alt || ''
+      mask.appendChild(big)
+      document.body.appendChild(mask)
+      requestAnimationFrame(() => mask.classList.add('open'))
+      const close = () => {
+        mask.classList.remove('open')
+        setTimeout(() => mask.remove(), 180)
+        document.removeEventListener('keydown', onKey)
+      }
+      const onKey = (e) => e.key === 'Escape' && close()
+      mask.addEventListener('click', close)
+      document.addEventListener('keydown', onKey)
+    })
+  })
+}
+
+export default {
+  extends: DefaultTheme,
+  Layout: () => h(DefaultTheme.Layout, null, {
+    'nav-bar-content-after': () => h(PortalNav),
+    'nav-screen-content-after': () => h(PortalNav, { mobile: true })
+  }),
+  enhanceApp({ app }) {
+    app.provide(moduleCatalogKey, createModuleCatalog())
+    app.component('ModuleGrid', ModuleGrid)
+  },
+  setup() {
+    const route = useRoute()
+    const run = () => nextTick(() => setTimeout(() => { installZoom(); renderMermaid() }, 60))
+    onMounted(run)
+    watch(() => route.path, run)
+
+  }
+}
+'''
+
 PORTAL_MODULE_GRID = '''<script setup>
 import { useModuleCatalog } from './moduleCatalog.mjs'
 
