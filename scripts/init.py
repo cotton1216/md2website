@@ -229,6 +229,16 @@ def slugify(name, used):
     return s
 
 
+def flatten_tree(tree):
+    """把章节的文档树拍平成单条导航项（直接显示博文题目，不按博主分章）。"""
+    flat = []
+    for it in tree:
+        if 'items' in it:
+            flat.extend(flatten_tree(it['items']))
+        else:
+            flat.append({"type": "single", "text": it['text'], "link": it['link']})
+    return flat
+
 GROUP_FILE = 'groups.json'
 
 
@@ -2437,28 +2447,16 @@ def main():
         num = f'{idx:02d}'
 
         tree = build_dir_tree(src_dir, slug)
-        if len(tree) == 1 and 'items' not in tree[0]:
-            # 单文档章节：章节名（专题名）作分组标题，文章标题作其子项，
-            # 让导航里能看到专题名，而不只是文章标题
-            heading = tree[0]['text']
-            chapter_entry[name] = {"type": "group", "text": name,
-                                   "items": [{"text": heading, "link": tree[0]['link']}]}
-            feature_items.append(
-                f'  - title: {json.dumps(num + " " + heading, ensure_ascii=False)}\n'
-                f'    details: {json.dumps("共 " + str(cnt["md"]) + " 篇文档", ensure_ascii=False)}\n'
-                f'    link: /{slug}/'
-            )
-            print(f'  ✓ {num} {heading}  → /{slug}/  '
-                  f'(md {cnt["md"]}, img {cnt["img"]}, vid {cnt["vid"]})')
-        else:
-            # 多文档 或 含子目录：可折叠分组，标题用目录名
-            chapter_entry[name] = {"type": "group", "text": name, "items": tree}
-            feature_items.append(
-                f'  - title: {json.dumps(num + " " + name, ensure_ascii=False)}\n'
-                f'    details: {json.dumps("共 " + str(cnt["md"]) + " 篇文档", ensure_ascii=False)}\n'
-                f'    link: /{slug}/'
-            )
-            print(f'  ✓ {num} {name}（{len(tree)} 项）→ /{slug}/')
+        flat = flatten_tree(tree)
+        chapter_entry[name] = flat
+        first_text = flat[0]['text'] if flat else name
+        feature_items.append(
+            f'  - title: {json.dumps(num + " " + first_text, ensure_ascii=False)}\n'
+            f'    details: {json.dumps("共 " + str(len(flat)) + " 篇文档", ensure_ascii=False)}\n'
+            f'    link: /{slug}/'
+        )
+        print(f'  ✓ {num} {name}（{len(flat)} 篇）→ /{slug}/  '
+              f'(md {cnt["md"]}, img {cnt["img"]}, vid {cnt["vid"]})')
 
     # ---- 组装侧边栏导航（支持 groups.json 按学段/主题分组）----
     if groups:
@@ -2470,15 +2468,17 @@ def main():
                 if name not in chapter_entry:
                     print(f'  ! groups.json 引用了不存在的章节「{name}」，已忽略', file=sys.stderr)
                     continue
-                items.append(to_sidebar_item(chapter_entry[name]))
+                items.extend(chapter_entry[name])
                 grouped_names.add(name)
             if items:
                 nav_entries.append({"type": "group", "text": g['name'], "items": items})
         for name in ordered:
             if name not in grouped_names:
-                nav_entries.append(chapter_entry[name])
+                nav_entries.extend(chapter_entry[name])
     else:
-        nav_entries = [chapter_entry[name] for name in ordered]
+        nav_entries = []
+        for name in ordered:
+            nav_entries.extend(chapter_entry[name])
 
     # ---- 根级散装 Markdown 引用的图片目录（如 assets/）一并复制 ----
     # 章节目录内的资源已由 copy_chapter 复制，这里跳过章节子树，避免重复计数
@@ -2582,13 +2582,11 @@ def main():
     write(os.path.join(docs, 'public', 'favicon.svg'), make_favicon_svg(title))
     features = '\n'.join(feature_items) if feature_items else (
         f'  - title: 开始阅读\n    details: 打开第一篇文档\n    link: {first_link}')
-    chapter_count = len(chapters) + len([fn for fn in root_mds
-                                         if os.path.splitext(fn)[0].lower() not in ('readme', 'index')])
-    tagline = f'共 {chapter_count} 个章节'
+    tagline = f'共 {total["md"]} 篇文档'
     if groups:
         parts = []
         for g in groups:
-            cnt = sum(1 for n in g['chapters'] if n in chapter_entry)
+            cnt = sum(len(chapter_entry[n]) for n in g['chapters'] if n in chapter_entry)
             if cnt:
                 parts.append(f'{g["name"]} {cnt}')
         if parts:
@@ -2598,28 +2596,30 @@ def main():
     if groups:
         cards = []
         for g in groups:
-            names = [n for n in g['chapters'] if n in chapter_entry]
-            if not names:
+            entries = []
+            for n in g['chapters']:
+                if n in chapter_entry:
+                    entries.extend(chapter_entry[n])
+            if not entries:
                 continue
             name_esc = (g['name'].replace('&', '&amp;').replace('<', '&lt;')
                         .replace('>', '&gt;').replace('"', '&quot;'))
-            # 每个章节（专题）渲染为一个带专题名的链接，专题名直接列在分组下方
+            # 每个文档渲染为一个带标题的链接，标题直接列在分组下方（不按博主分章）
             chapter_links = []
-            for n in names:
-                link = first_leaf_link(chapter_entry[n])
+            for e in entries:
+                link = e.get('link') or ''
                 if not link:
                     continue
                 rel = link.lstrip('/')
-                n_esc = (n.replace('&', '&amp;').replace('<', '&lt;')
-                         .replace('>', '&gt;').replace('"', '&quot;'))
+                e_esc = (e.get('text') or '').replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('"', '&quot;')
                 chapter_links.append(
-                    '<a class="chapter-link" href="' + rel + '">' + n_esc + '</a>')
+                    '<a class="chapter-link" href="' + rel + '">' + e_esc + '</a>')
             if not chapter_links:
                 continue
             cards.append(
                 '<div class="group-card">'
                 '<span class="group-card-name">' + name_esc + '</span>'
-                '<span class="group-card-count">' + str(len(chapter_links)) + ' 个章节</span>'
+                '<span class="group-card-count">' + str(len(chapter_links)) + ' 篇</span>'
                 '<div class="group-card-chapters">' + ''.join(chapter_links) + '</div>'
                 '</div>')
         if cards:
