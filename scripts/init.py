@@ -2110,7 +2110,6 @@ PORTAL_HOME_TMPL = '''---
 layout: home
 
 hero:
-  text: @@SUBTITLE@@
   tagline: @@TAGLINE@@
 ---
 
