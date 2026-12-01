@@ -2611,9 +2611,10 @@ def main():
                 if not link:
                     continue
                 rel = link.lstrip('/')
+                rel_esc = (rel.replace('&', '&amp;').replace('"', '&quot;').replace("'", '&#39;').replace('<', '&lt;').replace('>', '&gt;'))
                 e_esc = (e.get('text') or '').replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('"', '&quot;')
                 chapter_links.append(
-                    '<a class="chapter-link" href="' + rel + '">' + e_esc + '</a>')
+                    '<a class="chapter-link" href="' + rel_esc + '">' + e_esc + '</a>')
             if not chapter_links:
                 continue
             cards.append(
